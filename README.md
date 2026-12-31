@@ -55,8 +55,30 @@ omniroute chat
 
 ## After a Google Colab Reset
 
-Because `/content/` and global npm packages are ephemeral in Colab, push your work to a Git remote regularly. On a fresh runtime:
+Because `/content/`, `/root/.omniroute/`, and global npm packages are ephemeral in Colab, persist OmniRoute state safely without committing secrets to Git:
 
-```bash
-./scripts/bootstrap.sh
-```
+1. **Colab Secrets** (left sidebar key icon, toggle *Notebook access* ON):
+   - `STORAGE_ENCRYPTION_KEY` (from `/root/.omniroute/.env`) — required so encrypted credentials inside `storage.sqlite` stay readable after resets.
+   - `OMNIROUTE_API_KEY` (optional, your generated OmniRoute API key).
+   - Do **not** hardcode `OMNIROUTE_PUBLIC_BASE_URL` in Secrets; Colab assigns a new `*.prod.r.colab.dev` URL on every runtime, so detect it dynamically with `google.colab.kernel.proxyPort(20129)`.
+
+2. **Google Drive SQLite backup** (do **not** point live `DATA_DIR` directly at Drive FUSE):
+   - After changing your password, API keys, or providers, mount Google Drive and snapshot `storage.sqlite`:
+
+   ```bash
+   python3 /content/AppNiks/scripts/backup_omniroute.py --backup
+   ```
+
+   - Default backup path: `/content/drive/MyDrive/Colab Notebooks/AppNiks/omniroute-backup/storage.sqlite` (override with `--backup-dir` or `OMNIROUTE_BACKUP_DIR`).
+
+3. **Fresh runtime bootstrap:**
+   - Mount Drive, export `STORAGE_ENCRYPTION_KEY` from Colab Secrets (if set), and run:
+
+   ```bash
+   ./scripts/bootstrap.sh
+   ```
+
+   - `bootstrap.sh` reinstalls OmniRoute, restores `STORAGE_ENCRYPTION_KEY` into `/root/.omniroute/.env`, automatically restores `storage.sqlite` from Drive when no local DB exists, and recreates `/root/.gemini/config/mcp_config.json`.
+
+4. **Embedded Colab dashboard proxy:**
+   - Start `scripts/start_omniroute.sh --background` and `node scripts/colab_proxy.mjs` (port `20129`), set `OMNIROUTE_PUBLIC_BASE_URL` to the live `google.colab.kernel.proxyPort(20129)` origin (required to avoid `403 INVALID_ORIGIN` behind Colab's proxy), and open it via `output.serve_kernel_port_as_iframe(20129, path='/dashboard', height=720)`.
