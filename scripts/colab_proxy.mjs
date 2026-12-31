@@ -35,6 +35,24 @@ function rewriteLocation(value) {
   return value;
 }
 
+function rewriteCspForColabIframe(value) {
+  if (typeof value !== "string") return value;
+  const relaxed = value.replace(
+    /frame-ancestors\s+[^;]+/i,
+    "frame-ancestors https://*.colab.research.google.com https://*.googleusercontent.com https://*.colab.dev https://colab.research.google.com 'self'"
+  );
+  return relaxed;
+}
+
+function rewriteSetCookieForIframe(cookie) {
+  if (typeof cookie !== "string") return cookie;
+  let updated = cookie.replace(/;\s*SameSite=(?:Lax|Strict|None)/gi, "");
+  updated += "; SameSite=None";
+  if (!/;\s*Secure\b/i.test(updated)) updated += "; Secure";
+  if (!/;\s*Partitioned\b/i.test(updated)) updated += "; Partitioned";
+  return updated;
+}
+
 const server = http.createServer((req, res) => {
   const headers = { ...req.headers };
   if (!headers["x-forwarded-proto"]) headers["x-forwarded-proto"] = "https";
@@ -52,12 +70,29 @@ const server = http.createServer((req, res) => {
     },
     (proxyRes) => {
       const outHeaders = { ...proxyRes.headers };
+      delete outHeaders["x-frame-options"];
+      if (outHeaders["content-security-policy"]) {
+        outHeaders["content-security-policy"] = Array.isArray(outHeaders["content-security-policy"])
+          ? outHeaders["content-security-policy"].map(rewriteCspForColabIframe)
+          : rewriteCspForColabIframe(outHeaders["content-security-policy"]);
+      }
+      if (outHeaders["set-cookie"]) {
+        outHeaders["set-cookie"] = Array.isArray(outHeaders["set-cookie"])
+          ? outHeaders["set-cookie"].map(rewriteSetCookieForIframe)
+          : rewriteSetCookieForIframe(outHeaders["set-cookie"]);
+      }
       if (outHeaders.location) {
         outHeaders.location = Array.isArray(outHeaders.location)
           ? outHeaders.location.map(rewriteLocation)
           : rewriteLocation(outHeaders.location);
       }
-      res.writeHead(proxyRes.statusCode || 502, proxyRes.statusMessage, outHeaders);
+      const status = proxyRes.statusCode || 502;
+      if (!req.url?.startsWith("/_next/static/")) {
+        console.log(
+          `[colab-proxy] ${req.method} ${req.url} -> ${status}${outHeaders.location ? ` (loc=${outHeaders.location})` : ""}`
+        );
+      }
+      res.writeHead(status, proxyRes.statusMessage, outHeaders);
       proxyRes.pipe(res);
     }
   );
