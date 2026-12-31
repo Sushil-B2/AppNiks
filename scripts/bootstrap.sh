@@ -36,8 +36,8 @@ PY
 fi
 
 # Restore OmniRoute SQLite snapshot from Google Drive if present and no live DB exists
-if [[ ! -f "$LIVE_DB" && -f "$BACKUP_DIR/storage.sqlite" ]]; then
-  echo "Restoring OmniRoute database from $BACKUP_DIR/storage.sqlite"
+if [[ ! -f "$LIVE_DB" && ( -f "$BACKUP_DIR/storage.sqlite.enc" || -f "$BACKUP_DIR/storage.sqlite" ) ]]; then
+  echo "Restoring OmniRoute database from $BACKUP_DIR"
   python3 "$PROJECT_ROOT/scripts/backup_omniroute.py" --restore --db "$LIVE_DB" --backup-dir "$BACKUP_DIR"
 fi
 

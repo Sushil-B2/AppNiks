@@ -62,23 +62,31 @@ Because `/content/`, `/root/.omniroute/`, and global npm packages are ephemeral 
    - `OMNIROUTE_API_KEY` (optional, your generated OmniRoute API key).
    - Do **not** hardcode `OMNIROUTE_PUBLIC_BASE_URL` in Secrets; Colab assigns a new `*.prod.r.colab.dev` URL on every runtime, so detect it dynamically with `google.colab.kernel.proxyPort(20129)`.
 
-2. **Google Drive SQLite backup** (do **not** point live `DATA_DIR` directly at Drive FUSE):
-   - After changing your password, API keys, or providers, mount Google Drive and snapshot `storage.sqlite`:
+2. **Encrypted Google Drive SQLite backup (Option 3: mount → copy → immediately unmount):**
+   - Do **not** leave Google Drive mounted while running OmniRoute, `npm`/`pip`, or cloned repos, and do **not** point live `DATA_DIR` directly at Drive FUSE.
+   - `backup_omniroute.py` writes an **encrypted** Fernet snapshot (`storage.sqlite.enc`) using `OMNIROUTE_BACKUP_KEY` or `STORAGE_ENCRYPTION_KEY` (never stored next to the backup):
 
-   ```bash
-   python3 /content/AppNiks/scripts/backup_omniroute.py --backup
+   ```python
+   from google.colab import drive
+   import subprocess
+   try:
+     drive.mount('/content/drive')
+     subprocess.run(['python3', '/content/AppNiks/scripts/backup_omniroute.py', '--backup'], check=True)
+   finally:
+     drive.flush_and_unmount()
    ```
 
-   - Default backup path: `/content/drive/MyDrive/Colab Notebooks/AppNiks/omniroute-backup/storage.sqlite` (override with `--backup-dir` or `OMNIROUTE_BACKUP_DIR`).
+   - Default backup path: `/content/drive/MyDrive/Colab Notebooks/AppNiks/omniroute-backup/storage.sqlite.enc` (override with `--backup-dir` or `OMNIROUTE_BACKUP_DIR`).
+   - Drive stays mounted only for the few seconds needed to copy/encrypt, then `drive.flush_and_unmount()` disconnects it even if an error occurs.
 
 3. **Fresh runtime bootstrap:**
-   - Mount Drive, export `STORAGE_ENCRYPTION_KEY` from Colab Secrets (if set), and run:
+   - Mount Drive briefly, export `STORAGE_ENCRYPTION_KEY` from Colab Secrets (if set), run `./scripts/bootstrap.sh`, and immediately unmount Drive:
 
    ```bash
    ./scripts/bootstrap.sh
    ```
 
-   - `bootstrap.sh` reinstalls OmniRoute, restores `STORAGE_ENCRYPTION_KEY` into `/root/.omniroute/.env`, automatically restores `storage.sqlite` from Drive when no local DB exists, and recreates `/root/.gemini/config/mcp_config.json`.
+   - `bootstrap.sh` reinstalls OmniRoute, restores `STORAGE_ENCRYPTION_KEY` into `/root/.omniroute/.env`, automatically decrypts and restores `storage.sqlite.enc` (or falls back to plaintext `storage.sqlite`) when no local DB exists, and recreates `/root/.gemini/config/mcp_config.json`.
 
 4. **Embedded Colab dashboard proxy:**
    - Start `scripts/start_omniroute.sh --background` and `node scripts/colab_proxy.mjs` (port `20129`), set `OMNIROUTE_PUBLIC_BASE_URL` to the live `google.colab.kernel.proxyPort(20129)` origin (required to avoid `403 INVALID_ORIGIN` behind Colab's proxy), and open it via `output.serve_kernel_port_as_iframe(20129, path='/dashboard', height=720)`.
