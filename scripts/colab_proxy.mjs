@@ -1,17 +1,15 @@
 #!/usr/bin/env node
 /**
- * Lightweight loopback reverse proxy for Google Colab port forwarding.
+ * Lightweight loopback reverse proxy for Google Colab iframe port forwarding.
  *
- * OmniRoute builds unauthenticated redirects (e.g. `/` -> `/dashboard`,
- * `/dashboard` -> `/login`) using `new URL(..., request.url)`, which resolves
- * to `http://127.0.0.1:20128/...` when the server binds loopback. Behind Colab's
- * HTTPS proxy, browsers follow that redirect straight to the user's own PC and
- * hit ERR_CONNECTION_REFUSED.
- *
- * This proxy listens on 127.0.0.1:20129, forwards to 127.0.0.1:20128, preserves
- * the original Host/Origin/cookies (so OmniRoute auth and CSRF checks stay
- * intact), tunnels WebSocket upgrades, and rewrites loopback Location headers to
- * origin-relative paths.
+ * Fixes three Colab + OmniRoute incompatibilities without modifying OmniRoute:
+ * 1. Rewrites loopback Location redirects (`http://127.0.0.1:20128/...`) to
+ *    origin-relative paths so browsers never hit ERR_CONNECTION_REFUSED.
+ * 2. Strips X-Frame-Options, allows Colab framing in CSP, and upgrades cookies
+ *    to `SameSite=None; Secure; Partitioned` for `serve_kernel_port_as_iframe`.
+ * 3. Decodes `%28`/`%29` (and `%5B`/`%5D`) on `/_next/static/` paths because
+ *    Colab's proxy percent-encodes Next.js route-group parens (`(dashboard)`),
+ *    which causes Next.js's static server to return 404 / ChunkLoadError.
  */
 import http from "node:http";
 import net from "node:net";
@@ -26,6 +24,21 @@ const LOOPBACK_REDIRECT_RE = new RegExp(
   "i"
 );
 
+function normalizeNextStaticPath(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.startsWith("/_next/static/")) {
+    return rawUrl;
+  }
+  const qIdx = rawUrl.indexOf("?");
+  const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+  const query = qIdx === -1 ? "" : rawUrl.slice(qIdx);
+  const normalized = pathname
+    .replace(/%28/gi, "(")
+    .replace(/%29/gi, ")")
+    .replace(/%5b/gi, "[")
+    .replace(/%5d/gi, "]");
+  return `${normalized}${query}`;
+}
+
 function rewriteLocation(value) {
   if (typeof value !== "string") return value;
   if (LOOPBACK_REDIRECT_RE.test(value)) {
@@ -37,11 +50,10 @@ function rewriteLocation(value) {
 
 function rewriteCspForColabIframe(value) {
   if (typeof value !== "string") return value;
-  const relaxed = value.replace(
+  return value.replace(
     /frame-ancestors\s+[^;]+/i,
     "frame-ancestors https://*.colab.research.google.com https://*.googleusercontent.com https://*.colab.dev https://colab.research.google.com 'self'"
   );
-  return relaxed;
 }
 
 function rewriteSetCookieForIframe(cookie) {
@@ -59,12 +71,13 @@ const server = http.createServer((req, res) => {
   if (!headers["x-forwarded-host"] && headers.host) {
     headers["x-forwarded-host"] = headers.host;
   }
+  const targetPath = normalizeNextStaticPath(req.url || "/");
 
   const proxyReq = http.request(
     {
       hostname: TARGET_HOST,
       port: TARGET_PORT,
-      path: req.url,
+      path: targetPath,
       method: req.method,
       headers,
     },
@@ -87,9 +100,9 @@ const server = http.createServer((req, res) => {
           : rewriteLocation(outHeaders.location);
       }
       const status = proxyRes.statusCode || 502;
-      if (!req.url?.startsWith("/_next/static/")) {
+      if (!targetPath.startsWith("/_next/static/") || status >= 400) {
         console.log(
-          `[colab-proxy] ${req.method} ${req.url} -> ${status}${outHeaders.location ? ` (loc=${outHeaders.location})` : ""}`
+          `[colab-proxy] ${req.method} ${targetPath} -> ${status}${outHeaders.location ? ` (loc=${outHeaders.location})` : ""}`
         );
       }
       res.writeHead(status, proxyRes.statusMessage, outHeaders);
